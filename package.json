@@ -1,0 +1,17 @@
+
+{
+  "name": "zalo-bot-pham-phuc",
+  "version": "1.0.0",
+  "description": "Zalo Bot xem gio am lich, thoi tiet Hai Duong (Hai Phong) va mini-game",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.0"
+  }
+}
+
