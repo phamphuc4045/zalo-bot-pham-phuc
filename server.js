@@ -328,10 +328,70 @@ async function fetchWeatherData() {
     timezone: 'Asia/Ho_Chi_Minh',
     forecast_days: '2'
   });
+  global.__weatherCache = global.__weatherCache || { data: null, time: 0 };
+  if (global.__weatherCache.data && Date.now() - global.__weatherCache.time < 20 * 60 * 1000) {
+    return global.__weatherCache.data;
+  }
   const url = `https://api.open-meteo.com/v1/forecast?${params.toString()}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-  if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
-  return res.json();
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
+    const data = await res.json();
+    global.__weatherCache = { data, time: Date.now() };
+    return data;
+  } catch (err) {
+    console.error('[Open-Meteo lỗi, chuyển sang wttr.in]:', err.message);
+    const res2 = await fetch('https://wttr.in/Hai+Phong?format=j1', {
+      headers: { 'User-Agent': 'zalo-bot-pham-phuc/1.0' },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res2.ok) throw new Error(`wttr.in HTTP ${res2.status}`);
+    const j = await res2.json();
+    const cur = j.current_condition[0];
+    const mapCode = (c) => {
+      const n = Number(c);
+      if (n === 113) return 0;
+      if (n === 116) return 2;
+      if (n === 119 || n === 122) return 3;
+      if (n >= 176 && n <= 359) return 61;
+      if (n >= 386) return 95;
+      return 3;
+    };
+    const days = j.weather.slice(0, 2);
+    const hTemp = [], hPop = [], hCode = [];
+    for (const d of days) {
+      for (let h = 0; h < 24; h++) {
+        const slot = d.hourly[Math.floor(h / 3)] || d.hourly[0];
+        hTemp.push(Number(slot.tempC));
+        hPop.push(Number(slot.chanceofrain || 0));
+        hCode.push(mapCode(slot.weatherCode));
+      }
+    }
+    const data = {
+      current: {
+        temperature_2m: Number(cur.temp_C),
+        relative_humidity_2m: Number(cur.humidity),
+        apparent_temperature: Number(cur.FeelsLikeC),
+        precipitation: Number(cur.precipMM || 0),
+        weather_code: mapCode(cur.weatherCode),
+        wind_speed_10m: Number(cur.windspeedKmph || 0)
+      },
+      hourly: {
+        temperature_2m: hTemp,
+        precipitation_probability: hPop,
+        weather_code: hCode
+      },
+      daily: {
+        weather_code: days.map(d => mapCode(d.hourly[4]?.weatherCode || d.hourly[0].weatherCode)),
+        temperature_2m_max: days.map(d => Number(d.maxtempC)),
+        temperature_2m_min: days.map(d => Number(d.mintempC)),
+        precipitation_probability_max: days.map(d => Math.max(...d.hourly.map(x => Number(x.chanceofrain || 0)))),
+        wind_speed_10m_max: days.map(d => Math.max(...d.hourly.map(x => Number(x.windspeedKmph || 0))))
+      }
+    };
+    global.__weatherCache = { data, time: Date.now() };
+    return data;
+  }
 }
 
 function formatDaySlots(hourly, dayOffset) {
