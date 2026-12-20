@@ -768,255 +768,73 @@ async function processIncomingMessage(message) {
     const args = rest.join(' ').trim();
 
     switch (cmd) {
-      case '/start':
-      case '/help':
-      case '/luat':
-      return sendMessage(chatId, ai.getGameRules(args));
-    case '/mode': {
-      const m = ai.setMode(chatId, args);
-      if (!m) return sendMessage(chatId, 'Chọn chế độ: /mode haihuoc | nghiemtuc | nguoithay');
-      return sendMessage(chatId, `✅ Đã đổi tính cách bot sang: ${m}`);
-    }
-    case '/resetai':
-      ai.clearHistory(chatId);
-      return sendMessage(chatId, '🧹 Đã xóa trí nhớ hội thoại AI trong nhóm này!');
-    case '/ai': {
-      if (!args) return sendMessage(chatId, 'Gõ: /ai <câu hỏi> để trò chuyện với bot nhé!');
-      if (!ai.hasAI()) return sendMessage(chatId, 'Chưa cấu hình GEMINI_API_KEY trên Render!');
-      const r = await ai.chatWithAI(chatId, displayName, args);
-      return sendMessage(chatId, r || 'AI đang bận chút, thử lại sau nhé!');
-    }
-    case '/tomtat': {
-      if (!ai.hasAI()) return sendMessage(chatId, 'Chưa cấu hình GEMINI_API_KEY trên Render!');
-      const r = await ai.summarizeChat(chatId);
-      return sendMessage(chatId, r || 'Chưa tóm tắt được lúc này, thử lại sau nhé!');
-    }
-    case '/dich': {
-      if (!args) return sendMessage(chatId, 'Gõ: /dich <nội dung cần dịch>');
-      const r = await ai.translateText(chatId, args);
-      return sendMessage(chatId, r || 'Chưa dịch được lúc này, thử lại sau nhé!');
-    }
-    case '/tinh': {
-      if (!args) return sendMessage(chatId, 'Ví dụ: /tinh lẩu 450k 4 người, Nam uống thêm 2 lon bia 15k');
-      const r = await ai.splitBill(chatId, args);
-      return sendMessage(chatId, r || 'Chưa tính được lúc này, thử lại sau nhé!');
-    }
-    case '/viet': {
-      if (!args) return sendMessage(chatId, 'Ví dụ: /viet tin nhắn xin nghỉ phép hài hước');
-      const r = await ai.draftMessage(chatId, args);
-      return sendMessage(chatId, r || 'Chưa viết được lúc này, thử lại sau nhé!');
-    }
-    case '/doan': {
-      if (!ai.hasAI()) return sendMessage(chatId, 'Chưa cấu hình GEMINI_API_KEY trên Render!');
-      const g = await ai.startDoanGame(chatId, displayName, args || undefined);
-      if (!g) return sendMessage(chatId, 'Chưa tạo được câu đố, thử gõ /doan lại nhé!');
-      await sendMessage(chatId, g.rules);
-      return sendMessage(chatId, g.question);
-    }
-    case '/dovui': {
-      if (ai.hasAI()) {
-        const g = await ai.startDovuiGame(chatId, displayName, args || '');
-        if (g) {
-          await sendMessage(chatId, g.rules);
-          return sendMessage(chatId, g.question);
-        }
-      }
-      await sendMessage(chatId, ai.getGameRules('dovui'));
-      return sendMessage(chatId, handleDovui(chatId, args, displayName));
-    }
-    case '/goiy': {
-      const h1 = ai.getDoanHint(chatId);
-      if (h1) return sendMessage(chatId, h1);
-      const h2 = ai.getDovuiHint(chatId);
-      if (h2) return sendMessage(chatId, h2);
-      return sendMessage(chatId, handleDovui(chatId, 'goiy', displayName));
-    }
-    case '/dapan': {
-      const r1 = ai.revealDoanGame(chatId);
-      if (r1) return sendMessage(chatId, r1);
-      const r2 = ai.revealDovuiGame(chatId);
-      if (r2) return sendMessage(chatId, r2);
-      return sendMessage(chatId, 'Hiện chưa có game Đoán từ hoặc Đố vui nào đang chạy.');
-    }
-    case '/bxh':
-      return sendMessage(chatId, ai.getDovuiScoreboard(chatId));
     case '/menu':
-        return sendMessage(chatId, getMenuText(displayName) + '\n\n🤖 Lệnh AI mới:\n• /ai <câu hỏi> — Chat hài hước với Gemini\n• /dovui [chủ đề | meo] — Đố vui / đố mẹo\n• /doan [chủ đề] — Game đoán từ bí mật\n• /goiy | /dapan | /bxh — Gợi ý, đáp án, bảng điểm\n• /tomtat — Tóm tắt tin nhắn nhóm\n• /dich | /tinh | /viet — Dịch, chia tiền, viết hộ\n• /luat [tên game] — Xem luật chơi\n• /mode haihuoc | nghiemtuc | nguoithay');
-
-      case '/ping':
-      case '/status': {
-        const digestState = MORNING_CHAT_ID ? 'Đã cấu hình' : 'Chưa đặt MORNING_CHAT_ID';
-        return sendMessage(
-          chatId,
-          `Pong! Bot đang chạy mượt.\n⏱ Uptime: ${formatUptime(process.uptime())}\n📨 Bản tin 06:00: ${digestState}`
-        );
-      }
-
-      case '/id':
-      case '/info':
-        return sendMessage(
-          chatId,
-          `ℹ️ Thông tin cuộc trò chuyện:\n• chat_type: ${chatType}\n• chat_id: ${chatId}\n• user_id: ${userId}\n• Tên: ${displayName}`
-        );
-
-      case '/gio':
-      case '/time':
-      case '/lich':
-      case '/amlich':
-        const _gt = getClockAndLunarText();
+    case '/help':
+      return sendMessage(
+        chatId,
+        [
+          `🤖 ${BOT_DISPLAY_NAME}`,
+          '• /thoitiet — Xem thời tiết hôm nay',
+          '• /gio — Xem giờ & ngày âm lịch',
+          '• /ping — Kiểm tra bot online',
+          '• /id — Xem ID nhóm / người dùng',
+          '',
+          '💬 Tag bot kèm bất kỳ câu hỏi nào (không cần dấu /) để trò chuyện với Gemini AI!',
+        ].join('\n')
+      );
+    case '/ping':
+      return sendMessage(
+        chatId,
+        `🟢 Bot đang hoạt động bình thường!\n⏱ Uptime: ${formatUptime(process.uptime())}`
+      );
+    case '/id':
+      return sendMessage(chatId, `🆔 Chat ID: ${chatId}\n👤 Tên: ${displayName}`);
+    case '/gio': {
+      const _gt = getClockAndLunarText();
       if (ai.hasAI()) {
         const _h = getVietnamDateParts().hour;
         const _c = await ai.commentGio(chatId, '', _gt, '', _h);
         if (_c) return sendMessage(chatId, _gt + '\n💬 ' + _c);
       }
       return sendMessage(chatId, _gt);
-
-      case '/thoitiet':
-      case '/weather': {
-        await sendTyping(chatId);
-        const dayOffset = stripVietnameseTones(args).includes('mai') ? 1 : 0;
-        try {
-          const report = await buildWeatherReport(dayOffset, false);
-          const _wxAi = ai.hasAI() ? await ai.formatWeatherWithAI(chatId, report) : null;
+    }
+    case '/thoitiet': {
+      const report = await buildWeatherReport(0, false);
+      if (!report) return sendMessage(chatId, 'Chưa lấy được dữ liệu thời tiết lúc này, thử lại sau chút nhé!');
+      const _wxAi = ai.hasAI() ? await ai.formatWeatherWithAI(chatId, report) : null;
       return sendMessage(chatId, _wxAi || report);
-        } catch (err) {
-          console.error('[Thời tiết lỗi]:', err.message);
-          return sendMessage(chatId, 'Chưa lấy được dữ liệu thời tiết lúc này, thử lại sau chút nhé!');
-        }
-      }
+    }
+    case '/reset':
+      ai.clearHistory(chatId);
+      return sendMessage(chatId, '🧹 Đã làm mới cuộc trò chuyện AI!');
+    default:
+      return sendMessage(chatId, `Không nhận ra lệnh "${cmd}". Gõ /menu để xem danh sách lệnh, hoặc tag bot không cần dấu / để chat với AI nhé!`);
+  }
 
-      case '/noitu':
-        if (!noituGames.has(chatId)) { await sendMessage(chatId, ai.getGameRules('noitu')); }
-      return sendMessage(chatId, handleNoitu(chatId, args, displayName));
+  }
 
-      case '/doanso':
-        return sendMessage(chatId, handleDoanso(chatId, args, displayName));
+// 2) Chat tự do kiểu Gemini khi tag bot trong nhóm hoặc nhắn 1-1
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return;
 
-      case '/dovui':
-        return sendMessage(chatId, handleDovui(chatId, args, displayName));
+  ai.recordGroupMessage(chatId, displayName, cleanText);
 
-      case '/traloi':
-        return sendMessage(chatId, handleDovui(chatId, args, displayName));
+  if (!ai.hasAI()) {
+    return sendMessage(chatId, 'Chưa cấu hình GEMINI_API_KEY trên Render!');
+  }
 
-      case '/goiy':
-        return sendMessage(chatId, handleDovui(chatId, 'goiy', displayName));
-
-      case '/oantuti':
-      case '/ott':
-        return sendMessage(chatId, handleOantuti(args, displayName));
-
-      case '/baucua': {
-        const picks = Array.from({ length: 3 }, () => pickRandom(BAU_CUA_ITEMS));
-        return sendMessage(chatId, `🥣 Lắc bầu cua...\n${picks.join('  |  ')}`);
-      }
-
-      case '/xucxac':
-      case '/roll':
-      case '/dice': {
-        const sides = args ? parseInt(args, 10) : 6;
-        if (Number.isNaN(sides) || sides < 2 || sides > 1000) {
-          return sendMessage(chatId, 'Số mặt phải từ 2 đến 1000 nhé. Ví dụ: /xucxac 20');
-        }
-        return sendMessage(chatId, `🎲 Tung xúc xắc ${sides} mặt...\nKết quả: ${Math.floor(Math.random() * sides) + 1}`);
-      }
-
-      case '/dongxu':
-      case '/coin':
-        const _coin = Math.random() < 0.5 ? 'NGỬA' : 'SẤP';
-      const _cc = ai.hasAI() ? await ai.commentDongxu(chatId, _coin, args) : null;
-      return sendMessage(chatId, `🪙 Kết quả: ${_coin}!` + (_cc ? '\n' + _cc : ''));
-
-      case '/chon':
-      case '/random': {
-        const items = args.split(/[,|]/).map((s) => s.trim()).filter(Boolean);
-        if (items.length < 2) {
-          return sendMessage(chatId, 'Cần ít nhất 2 lựa chọn (cách nhau dấu phẩy). Ví dụ:\n/chon Phở, Bún chả, Cơm rang');
-        }
-        const _picked = pickRandom(items);
-      const _cp = ai.hasAI() ? await ai.commentChon(chatId, items, _picked) : null;
-      return sendMessage(chatId, `🎯 Trong ${items.length} lựa chọn, chốt kèo:\n👉 ${_picked}` + (_cp ? '\n💬 ' + _cp : ''));
-      }
-
-      case '/chia':
-      case '/chiadoi':
-        const _chiaRes = handleChiaDoi(args);
-      const _teams = String(args || '').split(',').map(s => s.trim()).filter(Boolean);
-      const _cchia = (ai.hasAI() && _teams.length >= 2) ? await ai.commentChia(chatId, [_teams]) : null;
-      return sendMessage(chatId, _chiaRes + (_cchia ? '\n\n' + _cchia : ''));
-
-      case '/boi':
-      case '/mayman': {
-        const now = getVietnamDateParts();
-        const seed = simpleHash(`${userId}-${now.dateKey}`);
-        const score = (seed % 100) + 1;
-        const luckyNum = (Math.floor(seed / 3) % 99) + 1;
-        return sendMessage(
-          chatId,
-          [
-            `🔮 Quẻ vui hôm nay (${now.dateDisplay}) của ${displayName}:`,
-            `• Chỉ số may mắn: ${score}/100`,
-            `• Số đẹp: ${luckyNum}`,
-            `• Màu hợp: ${LUCKY_COLORS[Math.floor(seed / 7) % LUCKY_COLORS.length]}`,
-            `• Gợi ý món: ${LUCKY_FOODS[Math.floor(seed / 17) % LUCKY_FOODS.length]}`,
-            `• Lời nhắn: ${LUCKY_ADVICES[Math.floor(seed / 13) % LUCKY_ADVICES.length]}`
-          ].join('\n')
-        );
-      }
-
-      default:
-        return sendMessage(chatId, `Không nhận ra lệnh "${cmd}". Gõ /menu để xem danh sách lệnh nhé!`);
+  // Nếu người dùng hỏi tự nhiên về thời tiết -> lấy số liệu thật rồi nhờ Gemini trả lời
+  const norm = normalizeText(cleanText);
+  if (/\b(thoi tiet|troi mua|troi nang|nhiet do|du bao)\b/.test(norm)) {
+    const report = await buildWeatherReport(0, false);
+    if (report) {
+      const wxAi = await ai.formatWeatherWithAI(chatId, report);
+      return sendMessage(chatId, wxAi || report);
     }
   }
 
-  // 2) Tin nhắn thường khi đang có ván game mở (reply / tag bot không cần gõ lại lệnh)
-  const norm = normalizeText(text);
-
-  // Đoán số nếu nhập số nguyên 1..100
-  if (doansoGames.has(chatId) && /^\d{1,3}$/.test(norm)) {
-    const n = Number(norm);
-    if (n >= 1 && n <= 100) {
-      if (ai.hasActiveDoanGame(chatId)) {
-      const _j = await ai.judgeDoanGuess(chatId, displayName, text);
-      if (_j) return sendMessage(chatId, _j.message);
-    }
-    if (ai.hasActiveDovuiGame(chatId)) {
-      const _j2 = await ai.judgeDovuiAnswer(chatId, displayName, displayName, text, true);
-      if (_j2 && _j2.handled) return sendMessage(chatId, _j2.message);
-    }
-    return sendMessage(chatId, handleDoanso(chatId, norm, displayName));
-    }
-  }
-
-  // Đố vui nếu đang mở & trùng đáp án
-  if (dovuiGames.has(chatId)) {
-    const cur = dovuiGames.get(chatId);
-    const cleaned = stripVietnameseTones(norm);
-    if (cur.item.answers.some((a) => stripVietnameseTones(a) === cleaned)) {
-      return sendMessage(chatId, handleDovui(chatId, text, displayName));
-    }
-  }
-
-  // Nối từ nếu đang mở & đúng 2 tiếng
-  if (noituGames.has(chatId)) {
-    const parts = norm.split(' ');
-    if (parts.length === 2 && parts.every((p) => /^[\p{L}]+$/u.test(p))) {
-      return sendMessage(chatId, handleNoitu(chatId, norm, displayName));
-    }
-  }
-
-  // 3) Trả lời chào hỏi ngắn gọn, tránh spam nhóm
-  if (/^(hi|hello|chào|chao|alo|hé lô|he lo|ê bot)\b/i.test(norm)) {
-    return sendMessage(chatId, `Chào ${displayName}! Gõ /menu để xem lệnh thời tiết & trò chơi nhé.`);
-  }
-
-  if (!isGroup) {
-    ai.recordGroupMessage(chatId, displayName, text);
-    if (ai.hasAI() && text && text.trim().length > 1) {
-      const _free = await ai.chatWithAI(chatId, displayName, text);
-      if (_free) return sendMessage(chatId, _free);
-    }
-    return sendMessage(chatId, 'Gõ /menu để xem danh sách lệnh nhé!');
-  }
+  const reply = await ai.chatWithAI(chatId, displayName, cleanText);
+  return sendMessage(chatId, reply || 'AI đang bận chút, thử lại sau nhé!');
 }
 
 // ====== CÁC ROUTE HTTP ======
