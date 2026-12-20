@@ -2,7 +2,7 @@
 // Dùng fetch có sẵn trên Node 18+, không cần cài thêm thư viện.
 
 const getApiKey = () => (process.env.GEMINI_API_KEY || '').trim();
-const getModel = () => (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+const getModel = () => (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
 
 // Bộ nhớ tạm trong RAM (giới hạn dung lượng để nhẹ RAM trên Render Free)
 const chatHistories = new Map();   // chatId -> [{ role, text }]
