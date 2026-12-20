@@ -770,7 +770,77 @@ async function processIncomingMessage(message) {
     switch (cmd) {
       case '/start':
       case '/help':
-      case '/menu':
+      case '/luat':
+      return sendMessage(chatId, ai.getGameRules(args));
+    case '/mode': {
+      const m = ai.setMode(chatId, args);
+      if (!m) return sendMessage(chatId, 'Chọn chế độ: /mode haihuoc | nghiemtuc | nguoithay');
+      return sendMessage(chatId, `✅ Đã đổi tính cách bot sang: ${m}`);
+    }
+    case '/resetai':
+      ai.clearHistory(chatId);
+      return sendMessage(chatId, '🧹 Đã xóa trí nhớ hội thoại AI trong nhóm này!');
+    case '/ai': {
+      if (!args) return sendMessage(chatId, 'Gõ: /ai <câu hỏi> để trò chuyện với bot nhé!');
+      if (!ai.hasAI()) return sendMessage(chatId, 'Chưa cấu hình GEMINI_API_KEY trên Render!');
+      const r = await ai.chatWithAI(chatId, displayName, args);
+      return sendMessage(chatId, r || 'AI đang bận chút, thử lại sau nhé!');
+    }
+    case '/tomtat': {
+      if (!ai.hasAI()) return sendMessage(chatId, 'Chưa cấu hình GEMINI_API_KEY trên Render!');
+      const r = await ai.summarizeChat(chatId);
+      return sendMessage(chatId, r || 'Chưa tóm tắt được lúc này, thử lại sau nhé!');
+    }
+    case '/dich': {
+      if (!args) return sendMessage(chatId, 'Gõ: /dich <nội dung cần dịch>');
+      const r = await ai.translateText(chatId, args);
+      return sendMessage(chatId, r || 'Chưa dịch được lúc này, thử lại sau nhé!');
+    }
+    case '/tinh': {
+      if (!args) return sendMessage(chatId, 'Ví dụ: /tinh lẩu 450k 4 người, Nam uống thêm 2 lon bia 15k');
+      const r = await ai.splitBill(chatId, args);
+      return sendMessage(chatId, r || 'Chưa tính được lúc này, thử lại sau nhé!');
+    }
+    case '/viet': {
+      if (!args) return sendMessage(chatId, 'Ví dụ: /viet tin nhắn xin nghỉ phép hài hước');
+      const r = await ai.draftMessage(chatId, args);
+      return sendMessage(chatId, r || 'Chưa viết được lúc này, thử lại sau nhé!');
+    }
+    case '/doan': {
+      if (!ai.hasAI()) return sendMessage(chatId, 'Chưa cấu hình GEMINI_API_KEY trên Render!');
+      const g = await ai.startDoanGame(chatId, displayName, args || undefined);
+      if (!g) return sendMessage(chatId, 'Chưa tạo được câu đố, thử gõ /doan lại nhé!');
+      await sendMessage(chatId, g.rules);
+      return sendMessage(chatId, g.question);
+    }
+    case '/dovui': {
+      if (ai.hasAI()) {
+        const g = await ai.startDovuiGame(chatId, displayName, args || '');
+        if (g) {
+          await sendMessage(chatId, g.rules);
+          return sendMessage(chatId, g.question);
+        }
+      }
+      await sendMessage(chatId, ai.getGameRules('dovui'));
+      return sendMessage(chatId, handleDovui(chatId, args, displayName));
+    }
+    case '/goiy': {
+      const h1 = ai.getDoanHint(chatId);
+      if (h1) return sendMessage(chatId, h1);
+      const h2 = ai.getDovuiHint(chatId);
+      if (h2) return sendMessage(chatId, h2);
+      return sendMessage(chatId, handleDovui(chatId, 'goiy', displayName));
+    }
+    case '/dapan': {
+      const r1 = ai.revealDoanGame(chatId);
+      if (r1) return sendMessage(chatId, r1);
+      const r2 = ai.revealDovuiGame(chatId);
+      if (r2) return sendMessage(chatId, r2);
+      return sendMessage(chatId, 'Hiện chưa có game Đoán từ hoặc Đố vui nào đang chạy.');
+    }
+    case '/bxh':
+      return sendMessage(chatId, ai.getDovuiScoreboard(chatId));
+    case '/menu':
         return sendMessage(chatId, getMenuText(displayName) + '\n\n🤖 Lệnh AI mới:\n• /ai <câu hỏi> — Chat hài hước với Gemini\n• /dovui [chủ đề | meo] — Đố vui / đố mẹo\n• /doan [chủ đề] — Game đoán từ bí mật\n• /goiy | /dapan | /bxh — Gợi ý, đáp án, bảng điểm\n• /tomtat — Tóm tắt tin nhắn nhóm\n• /dich | /tinh | /viet — Dịch, chia tiền, viết hộ\n• /luat [tên game] — Xem luật chơi\n• /mode haihuoc | nghiemtuc | nguoithay');
 
       case '/ping':
