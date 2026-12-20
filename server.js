@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { formatLunar } = require('./lunar');
 const { NOITU_WORDS, WORDS_BY_FIRST, RIDDLES } = require('./words');
+const ai = require('./ai');
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -770,7 +771,7 @@ async function processIncomingMessage(message) {
       case '/start':
       case '/help':
       case '/menu':
-        return sendMessage(chatId, getMenuText(displayName));
+        return sendMessage(chatId, getMenuText(displayName) + '\n\n🤖 Lệnh AI mới:\n• /ai <câu hỏi> — Chat hài hước với Gemini\n• /dovui [chủ đề | meo] — Đố vui / đố mẹo\n• /doan [chủ đề] — Game đoán từ bí mật\n• /goiy | /dapan | /bxh — Gợi ý, đáp án, bảng điểm\n• /tomtat — Tóm tắt tin nhắn nhóm\n• /dich | /tinh | /viet — Dịch, chia tiền, viết hộ\n• /luat [tên game] — Xem luật chơi\n• /mode haihuoc | nghiemtuc | nguoithay');
 
       case '/ping':
       case '/status': {
@@ -792,7 +793,13 @@ async function processIncomingMessage(message) {
       case '/time':
       case '/lich':
       case '/amlich':
-        return sendMessage(chatId, getClockAndLunarText());
+        const _gt = getClockAndLunarText();
+      if (ai.hasAI()) {
+        const _h = getVietnamDateParts().hour;
+        const _c = await ai.commentGio(chatId, '', _gt, '', _h);
+        if (_c) return sendMessage(chatId, _gt + '\n💬 ' + _c);
+      }
+      return sendMessage(chatId, _gt);
 
       case '/thoitiet':
       case '/weather': {
@@ -800,7 +807,8 @@ async function processIncomingMessage(message) {
         const dayOffset = stripVietnameseTones(args).includes('mai') ? 1 : 0;
         try {
           const report = await buildWeatherReport(dayOffset, false);
-          return sendMessage(chatId, report);
+          const _wxAi = ai.hasAI() ? await ai.formatWeatherWithAI(chatId, report) : null;
+      return sendMessage(chatId, _wxAi || report);
         } catch (err) {
           console.error('[Thời tiết lỗi]:', err.message);
           return sendMessage(chatId, 'Chưa lấy được dữ liệu thời tiết lúc này, thử lại sau chút nhé!');
@@ -808,7 +816,8 @@ async function processIncomingMessage(message) {
       }
 
       case '/noitu':
-        return sendMessage(chatId, handleNoitu(chatId, args, displayName));
+        if (!noituGames.has(chatId)) { await sendMessage(chatId, ai.getGameRules('noitu')); }
+      return sendMessage(chatId, handleNoitu(chatId, args, displayName));
 
       case '/doanso':
         return sendMessage(chatId, handleDoanso(chatId, args, displayName));
@@ -843,7 +852,9 @@ async function processIncomingMessage(message) {
 
       case '/dongxu':
       case '/coin':
-        return sendMessage(chatId, Math.random() < 0.5 ? '🪙 Kết quả: NGỬA!' : '🪙 Kết quả: SẤP!');
+        const _coin = Math.random() < 0.5 ? 'NGỬA' : 'SẤP';
+      const _cc = ai.hasAI() ? await ai.commentDongxu(chatId, _coin, args) : null;
+      return sendMessage(chatId, `🪙 Kết quả: ${_coin}!` + (_cc ? '\n' + _cc : ''));
 
       case '/chon':
       case '/random': {
@@ -851,12 +862,17 @@ async function processIncomingMessage(message) {
         if (items.length < 2) {
           return sendMessage(chatId, 'Cần ít nhất 2 lựa chọn (cách nhau dấu phẩy). Ví dụ:\n/chon Phở, Bún chả, Cơm rang');
         }
-        return sendMessage(chatId, `🎯 Trong ${items.length} lựa chọn, chốt kèo:\n👉 ${pickRandom(items)}`);
+        const _picked = pickRandom(items);
+      const _cp = ai.hasAI() ? await ai.commentChon(chatId, items, _picked) : null;
+      return sendMessage(chatId, `🎯 Trong ${items.length} lựa chọn, chốt kèo:\n👉 ${_picked}` + (_cp ? '\n💬 ' + _cp : ''));
       }
 
       case '/chia':
       case '/chiadoi':
-        return sendMessage(chatId, handleChiaDoi(args));
+        const _chiaRes = handleChiaDoi(args);
+      const _teams = String(args || '').split(',').map(s => s.trim()).filter(Boolean);
+      const _cchia = (ai.hasAI() && _teams.length >= 2) ? await ai.commentChia(chatId, [_teams]) : null;
+      return sendMessage(chatId, _chiaRes + (_cchia ? '\n\n' + _cchia : ''));
 
       case '/boi':
       case '/mayman': {
@@ -889,7 +905,15 @@ async function processIncomingMessage(message) {
   if (doansoGames.has(chatId) && /^\d{1,3}$/.test(norm)) {
     const n = Number(norm);
     if (n >= 1 && n <= 100) {
-      return sendMessage(chatId, handleDoanso(chatId, norm, displayName));
+      if (ai.hasActiveDoanGame(chatId)) {
+      const _j = await ai.judgeDoanGuess(chatId, displayName, text);
+      if (_j) return sendMessage(chatId, _j.message);
+    }
+    if (ai.hasActiveDovuiGame(chatId)) {
+      const _j2 = await ai.judgeDovuiAnswer(chatId, displayName, displayName, text, true);
+      if (_j2 && _j2.handled) return sendMessage(chatId, _j2.message);
+    }
+    return sendMessage(chatId, handleDoanso(chatId, norm, displayName));
     }
   }
 
@@ -916,7 +940,12 @@ async function processIncomingMessage(message) {
   }
 
   if (!isGroup) {
-    return sendMessage(chatId, 'Gõ /menu để xem danh sách lệnh (xem giờ, âm lịch, thời tiết, nối từ và mini-game) nhé!');
+    ai.recordGroupMessage(chatId, displayName, text);
+    if (ai.hasAI() && text && text.trim().length > 1) {
+      const _free = await ai.chatWithAI(chatId, displayName, text);
+      if (_free) return sendMessage(chatId, _free);
+    }
+    return sendMessage(chatId, 'Gõ /menu để xem danh sách lệnh nhé!');
   }
 }
 
@@ -948,7 +977,8 @@ app.all('/api/morning-digest', async (req, res) => {
 
   try {
     const text = await buildWeatherReport(0, true);
-    const sent = await sendMessage(MORNING_CHAT_ID, text);
+    const _digestAi = ai.hasAI() ? await ai.formatMorningDigestWithAI(text, getClockAndLunarText(), '') : null;
+      const sent = await sendMessage(MORNING_CHAT_ID, _digestAi || text);
     if (sent) {
       lastDigestDate = today.dateKey;
       return res.status(200).json({ ok: true, sent: true, date: today.dateKey });
