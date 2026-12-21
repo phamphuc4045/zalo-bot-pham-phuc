@@ -8,26 +8,147 @@ const MAX_TOTAL = 120;
 const MAX_AHEAD_MS = 365 * 24 * 60 * 60 * 1000;
 const MAX_LATE_MS = 6 * 60 * 60 * 1000;
 
+function cleanEnv(val) {
+  return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+const REDIS_URL = cleanEnv(process.env.UPSTASH_REDIS_REST_URL).replace(/\/+$/, '');
+const REDIS_TOKEN = cleanEnv(process.env.UPSTASH_REDIS_REST_TOKEN);
+const REDIS_KEY = cleanEnv(process.env.REMINDERS_REDIS_KEY) || 'zalo_bot:reminders_v1';
+const USE_REDIS = Boolean(REDIS_URL && REDIS_TOKEN);
+
 let items = [];
 let nextId = 1;
 let schedulerStarted = false;
 let isChecking = false;
+let remoteReady = !USE_REDIS;
+let loadInFlight = null;
+let flushInFlight = null;
+let needsSync = false;
+let pendingAdded = [];
 
-function load() {
+function normalizeList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((r) => r && r.chatId && r.text && Number.isFinite(r.dueAt));
+}
+
+function recomputeNextId() {
+  nextId = items.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
+}
+
+async function redisCmd(args) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(REDIS_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + REDIS_TOKEN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(args),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const json = await res.json();
+    if (json && json.error) throw new Error(String(json.error));
+    return json ? json.result : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function loadLocal() {
   try {
     if (!fs.existsSync(DATA_FILE)) return;
     const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    if (Array.isArray(raw)) {
-      items = raw.filter((r) => r && r.chatId && r.text && Number.isFinite(r.dueAt));
-      nextId = items.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0) + 1;
-    }
+    items = normalizeList(raw);
+    recomputeNextId();
   } catch (err) {
     console.warn('[Reminders] Không đọc được reminders.json:', err.message);
     items = [];
   }
 }
 
+async function loadFromRedis() {
+  if (!USE_REDIS || remoteReady) return true;
+  if (loadInFlight) return loadInFlight;
+  loadInFlight = (async () => {
+    try {
+      const result = await redisCmd(['GET', REDIS_KEY]);
+      let remoteItems = [];
+      if (result) {
+        const parsed = typeof result === 'string' ? JSON.parse(result) : result;
+        remoteItems = normalizeList(parsed);
+      }
+      const merged = remoteItems.slice();
+      let maxId = merged.reduce((m, r) => Math.max(m, Number(r.id) || 0), 0);
+      const localToKeep = pendingAdded.slice();
+      for (const lr of localToKeep) {
+        maxId += 1;
+        merged.push({ ...lr, id: maxId });
+      }
+      items = merged;
+      nextId = maxId + 1;
+      pendingAdded = [];
+      remoteReady = true;
+      console.log('[Reminders] Đã tải ' + items.length + ' nhắc việc từ Upstash Redis.');
+      if (localToKeep.length > 0 || needsSync) {
+        needsSync = true;
+        flushToRedis();
+      }
+      return true;
+    } catch (err) {
+      console.error('[Reminders] Lỗi tải từ Upstash Redis (sẽ thử lại):', err.message);
+      return false;
+    } finally {
+      loadInFlight = null;
+    }
+  })();
+  return loadInFlight;
+}
+
+function flushToRedis() {
+  if (!USE_REDIS || !remoteReady || flushInFlight) return;
+  flushInFlight = (async () => {
+    while (needsSync) {
+      needsSync = false;
+      const snapshot = JSON.stringify(items);
+      let ok = false;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          await redisCmd(['SET', REDIS_KEY, snapshot]);
+          ok = true;
+          break;
+        } catch (err) {
+          console.error('[Reminders] Lỗi lưu Upstash Redis (lần ' + attempt + '):', err.message);
+          if (attempt < 2) await new Promise((r) => setTimeout(r, 800));
+        }
+      }
+      if (!ok) {
+        needsSync = true;
+        break;
+      }
+    }
+  })().finally(() => {
+    flushInFlight = null;
+  });
+}
+
+function load() {
+  if (USE_REDIS) {
+    loadFromRedis();
+    return;
+  }
+  loadLocal();
+}
+
 function save() {
+  if (USE_REDIS) {
+    needsSync = true;
+    if (remoteReady) flushToRedis();
+    return;
+  }
   try {
     fs.writeFileSync(DATA_FILE, JSON.stringify(items, null, 2), 'utf8');
   } catch (err) {
@@ -232,7 +353,9 @@ function getHelpText() {
     '• /nhac ds — xem danh sách đang chờ',
     '• /nhac xoa 1 — xoá nhắc số 1 (hoặc /nhac xoa all)',
     'Hoặc nhắn tự nhiên: "nhắc tôi 19h30 đi học"',
-    '⚠️ Lưu ý: Render Free sẽ xoá lịch đang chờ nếu deploy/restart lại server.',
+    USE_REDIS
+      ? '✅ Lời nhắc được lưu an toàn trên Upstash Redis (không mất khi restart/deploy).'
+      : '⚠️ Lưu ý: Render Free sẽ xoá lịch đang chờ nếu deploy/restart lại server.',
   ].join('\n');
 }
 
@@ -262,6 +385,7 @@ function addReminder(chatId, creator, rawInput) {
     attempts: 0,
   };
   items.push(rec);
+  if (USE_REDIS && !remoteReady) pendingAdded.push(rec);
   save();
 
   const idx = getChatReminders(chatId).findIndex((r) => r.id === rec.id) + 1;
@@ -299,6 +423,7 @@ function deleteReminder(chatId, arg) {
   if (a === 'all' || a === 'het' || a === 'hết' || a === 'clear') {
     const removed = list.length;
     items = items.filter((r) => String(r.chatId) !== key);
+    if (USE_REDIS && !remoteReady) pendingAdded = pendingAdded.filter((r) => String(r.chatId) !== key);
     save();
     return `🗑️ Đã xoá tất cả ${removed} nhắc việc.`;
   }
@@ -309,6 +434,7 @@ function deleteReminder(chatId, arg) {
   }
   const target = list[num - 1];
   items = items.filter((r) => r.id !== target.id);
+  if (USE_REDIS && !remoteReady) pendingAdded = pendingAdded.filter((r) => r.id !== target.id);
   save();
   return `🗑️ Đã huỷ nhắc: [${formatShortVN(target.dueAt)}] ${target.text}`;
 }
@@ -343,6 +469,12 @@ async function checkDue(sendMessageFn) {
   if (isChecking || typeof sendMessageFn !== 'function') return;
   isChecking = true;
   try {
+    if (USE_REDIS && !remoteReady) {
+      await loadFromRedis();
+      if (!remoteReady) return;
+    } else if (USE_REDIS && needsSync && !flushInFlight) {
+      flushToRedis();
+    }
     const now = Date.now();
     const due = items.filter((r) => r.dueAt <= now).sort((a, b) => a.dueAt - b.dueAt);
     if (!due.length) return;
@@ -391,7 +523,11 @@ function startScheduler(sendMessageFn) {
   if (schedulerStarted) return;
   schedulerStarted = true;
   load();
-  console.log(`[Reminders] Đã khởi động (${items.length} nhắc đang chờ).`);
+  if (USE_REDIS) {
+    console.log('[Reminders] Đã khởi động chế độ Upstash Redis (đang tải dữ liệu...).');
+  } else {
+    console.log('[Reminders] Đã khởi động chế độ file cục bộ (' + items.length + ' nhắc đang chờ).');
+  }
   setInterval(() => {
     checkDue(sendMessageFn).catch((e) => console.error('[Reminders]', e.message));
   }, 15000);
