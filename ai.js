@@ -1,3 +1,31 @@
+const _path = require('path');
+const _fs = require('fs');
+let CONG_THUC_DATA = '';
+try {
+  CONG_THUC_DATA = _fs.readFileSync(_path.join(__dirname, 'congthuc.txt'), 'utf8').trim();
+  console.log('[AI] Đã nạp congthuc.txt (' + CONG_THUC_DATA.length + ' ký tự)');
+} catch (e) {
+  console.warn('[AI] Không tìm thấy congthuc.txt:', e.message);
+}
+
+const RECIPE_SYSTEM_RULE = CONG_THUC_DATA ? `
+QUY TẮC TRA CỨU CÔNG THỨC PHA CHẾ (BẮT BUỘC):
+Khi người dùng hỏi về cách pha, nguyên liệu, định lượng, cách ủ trà, hoặc lưu ý của bất kỳ món đồ uống nào:
+1. BẮT BUỘC tra cứu và trích đúng nguyên văn định lượng, đơn vị (ml, g, thìa, muỗng, gói, quả...) và cách làm từ tài liệu CÔNG THỨC dưới đây. KHÔNG tự bịa, KHÔNG tự làm tròn, KHÔNG tự thêm lượng đá/cỡ ly nếu tài liệu không ghi.
+2. Nếu món có ghi chú [gốc không ghi...] hoặc chưa rõ thì giữ nguyên cảnh báo đó để người pha lưu ý.
+3. Nếu món có 2 phiên bản (ví dụ: Matcha Latte mục II.2 và Matcha Hot mục V.4; Chocolate mục II.3 và Chocolate nóng mục V.3; Ô Long Mơ Đào Xí Muội có 2 công thức) thì nêu rõ cả 2 bản để đối chiếu.
+4. Nếu người dùng hỏi món không có trong tài liệu dưới đây thì trả lời rõ: "Hiện chưa có công thức món này trong file."
+5. Hiểu câu hỏi không dấu, viết tắt hoặc gần đúng tên món (vd: "ts thai com", "tra xi muoi", "u tra nhai", "kem man").
+
+=== TÀI LIỆU CÔNG THỨC ===
+${CONG_THUC_DATA}
+=== HẾT TÀI LIỆU CÔNG THỨC ===
+` : '';
+
+function baseSystemInstruction(chatId, extra = '') {
+  return _origBaseSystemInstruction(chatId, extra) + RECIPE_SYSTEM_RULE;
+}
+
 // ai.js — Module Gemini AI trung tâm cho Bot Phạm Phúc v2
 // Dùng fetch có sẵn trên Node 18+, không cần cài thêm thư viện.
 
@@ -120,7 +148,7 @@ function setMode(chatId, rawMode) {
   return target;
 }
 
-function baseSystemInstruction(chatId, extra = '') {
+function _origBaseSystemInstruction(chatId, extra = '') {
   const mode = getMode(chatId);
   return [
     'Bạn là "Bot Phạm Phúc v2", trợ lý ảo chạy trong nhóm chat Zalo bằng tiếng Việt, phục vụ chung cho tất cả mọi người.',
