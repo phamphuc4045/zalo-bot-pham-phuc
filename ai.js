@@ -23,8 +23,30 @@ ${CONG_THUC_DATA}
 ` : '';
 
 function baseSystemInstruction(chatId, extra = '') {
-  return _origBaseSystemInstruction(chatId, extra) + RECIPE_SYSTEM_RULE;
+  return _origBaseSystemInstruction(chatId, extra);
 }
+
+function _stripTonesForRecipe(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+}
+
+const RECIPE_KEYWORDS_RE = /\b(cong thuc|pha che|pha|u tra|cach u|thoi gian u|u|soc da|tra|ts|sua|kem|matcha|choco|chocolate|cacao|socola|ca phe|coffee|cf|latte|bac xiu|hibiscus|o long|olong|xi muoi|o mai|sakura|camelia|buoi|xoai|chanh leo|hat dac|quat|nhai|lai|vai|nhan|mo dao|dua sen|dua non|dua|hat sen|nuoc sen|sen vang|sen|thai com|thai xanh|com xanh|com|hong tra|tra den|nguyen la|cot dua|nuoc duong|duong hoa qua|siro|syrup|mut|rich|tao mang|bot kem|bot sua|topping|tran chau|hanh nhan|trang tri|decor|do nong|do uong|nuoc uong|thuc uong|oi hong|thanh mai|menu|dinh luong|nguyen lieu|dau|dao|soda|sinh to|nuoc ep|sua chua|shot|ly|me)\b/;
+
+function isRecipeQuery(userText, history = []) {
+  if (!RECIPE_SYSTEM_RULE) return false;
+  if (RECIPE_KEYWORDS_RE.test(_stripTonesForRecipe(userText))) return true;
+  if (Array.isArray(history) && history.length > 0) {
+    const recent = history.slice(-2).map((m) => m && m.text ? m.text : '').join(' ');
+    if (RECIPE_KEYWORDS_RE.test(_stripTonesForRecipe(recent))) return true;
+  }
+  return false;
+}
+
 
 // ai.js — Module Gemini AI trung tâm cho Bot Phạm Phúc v2
 // Dùng fetch có sẵn trên Node 18+, không cần cài thêm thư viện.
@@ -223,36 +245,54 @@ async function callGemini(prompt, options = {}) {
     payload.generationConfig.responseMimeType = 'application/json';
   }
 
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': key,
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(options.timeoutMs ?? 12000),
-    });
+  const maxRetries = options.retries ?? 1;
+  const retryDelayMs = options.retryDelayMs ?? 1500;
+  const timeoutMs = options.timeoutMs ?? 15000;
 
-    if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      console.error(`[Gemini HTTP ${res.status}]:`, errBody.slice(0, 250));
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        console.error('[Gemini HTTP ' + res.status + '] (lần ' + (attempt + 1) + '):', errBody.slice(0, 250));
+        const retryable = res.status === 429 || res.status >= 500;
+        if (retryable && attempt < maxRetries) {
+          console.warn('[Gemini] Tự thử lại sau ' + retryDelayMs + 'ms...');
+          await new Promise((r) => setTimeout(r, retryDelayMs));
+          continue;
+        }
+        return null;
+      }
+
+      const data = await res.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const text = parts
+        .filter((p) => p && typeof p.text === 'string' && !p.thought)
+        .map((p) => p.text)
+        .join('')
+        .trim();
+
+      return text || null;
+    } catch (err) {
+      console.error('[Gemini lỗi] (lần ' + (attempt + 1) + '):', err.message);
+      if (attempt < maxRetries) {
+        console.warn('[Gemini] Tự thử lại sau ' + retryDelayMs + 'ms...');
+        await new Promise((r) => setTimeout(r, retryDelayMs));
+        continue;
+      }
       return null;
     }
-
-    const data = await res.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts
-      .filter((p) => p && typeof p.text === 'string' && !p.thought)
-      .map((p) => p.text)
-      .join('')
-      .trim();
-
-    return text || null;
-  } catch (err) {
-    console.error('[Gemini lỗi]:', err.message);
-    return null;
   }
+  return null;
 }
 
 // ---------- 1. Chat tự do / lệnh /ai (nhớ 10 lượt hội thoại) ----------
@@ -266,12 +306,14 @@ async function chatWithAI(chatId, userName, userText) {
     { role: 'user', parts: [{ text: formattedUser }] },
   ];
 
+  const needRecipe = isRecipeQuery(userText, hist);
+  if (needRecipe) console.log('[AI] Đính kèm congthuc.txt cho câu hỏi:', String(userText).slice(0, 60));
   const reply = await callGemini('', {
     contents,
     systemInstruction: baseSystemInstruction(
       chatId,
       'Trả lời đúng trọng tâm, dí dỏm vừa phải, ngắn gọn dưới 180 từ trừ khi người dùng yêu cầu viết dài.'
-    ),
+    ) + (needRecipe ? RECIPE_SYSTEM_RULE : ''),
     maxTokens: 1500,
     temperature: 0.9,
   });

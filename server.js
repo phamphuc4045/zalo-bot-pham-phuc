@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const { formatLunar } = require('./lunar');
 const { NOITU_WORDS, WORDS_BY_FIRST, RIDDLES } = require('./words');
 const ai = require('./ai');
+const reminders = require('./reminders');
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -711,6 +712,12 @@ function handleChiaDoi(rawArg) {
 }
 
 function getMenuText(displayName) {
+  const txt = _origGetMenuText(displayName);
+  if (typeof txt !== 'string') return txt;
+  return txt + '\n\n⏰ Nhắc việc:\n• /nhac 19:30 Đi siêu thị\n• /nhac 15p Tắt bếp\n• /nhac ds | /nhac xoa 1';
+}
+
+function _origGetMenuText(displayName) {
   return [
     `Xin chào ${displayName}! Danh sách lệnh của ${BOT_DISPLAY_NAME}:`,
     '',
@@ -769,6 +776,16 @@ async function processIncomingMessage(message) {
     const args = rest.join(' ').trim();
 
     switch (cmd) {
+    case '/nhac': {
+      const _nhacArg = String(cleanText || '').replace(/^\/\S+\s*/, '').trim();
+      return sendMessage(chatId, reminders.handleCommand(chatId, displayName, _nhacArg));
+    }
+    case '/listnhac':
+      return sendMessage(chatId, reminders.listReminders(chatId));
+    case '/xoanhac': {
+      const _xoaArg = String(cleanText || '').replace(/^\/\S+\s*/, '').trim();
+      return sendMessage(chatId, reminders.deleteReminder(chatId, _xoaArg));
+    }
     case '/menu':
     case '/help':
       return sendMessage(
@@ -820,6 +837,9 @@ async function processIncomingMessage(message) {
 
   ai.recordGroupMessage(chatId, displayName, cleanText);
 
+  const _autoNhacReply = reminders.tryHandleNatural(chatId, displayName, cleanText);
+  if (_autoNhacReply) return sendMessage(chatId, _autoNhacReply);
+
   if (!ai.hasAI()) {
     return sendMessage(chatId, 'Chưa cấu hình GEMINI_API_KEY trên Render!');
   }
@@ -839,6 +859,8 @@ async function processIncomingMessage(message) {
 }
 
 // ====== CÁC ROUTE HTTP ======
+app.get('/ping', (_req, res) => res.status(200).send('pong'));
+
 app.get('/', (_req, res) => {
   res
     .status(200)
@@ -914,6 +936,8 @@ app.all('/api/morning-digest', async (req, res) => {
 });
 
 // Endpoint nhận Webhook chính thức từ Zalo Bot Platform
+reminders.startScheduler(sendMessage);
+
 app.post('/webhook', (req, res) => {
   if (!SECRET_TOKEN) {
     console.error('[Webhook] Thiếu biến môi trường SECRET_TOKEN!');
