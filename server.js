@@ -868,39 +868,6 @@ app.get('/', (_req, res) => {
 });
 
 // Endpoint đánh thức & gửi bản tin 06:00 sáng vào nhóm chat (gọi bởi cron-job.org)
-app.all('/api/work-schedule-reminder', async (req, res) => {
-  try {
-    const authHeader = String(req.headers.authorization || '');
-    const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
-    const provided = String(
-      req.query.secret || req.query.key || req.headers['x-cron-secret'] || bearer || (req.body && req.body.secret) || ''
-    ).trim();
-
-    if (!CRON_SECRET || !safeEqual(provided, CRON_SECRET)) {
-      return res.status(401).json({ ok: false, error: 'Unauthorized' });
-    }
-
-    const targetChatId = String(req.query.chatId || WORK_SCHEDULE_CHAT_ID || MORNING_CHAT_ID || '').trim();
-    if (!targetChatId) {
-      return res.status(400).json({ ok: false, error: 'Missing WORK_SCHEDULE_CHAT_ID / MORNING_CHAT_ID' });
-    }
-
-    const msg = [
-      '📢 NHẮC LỊCH GỬI LỊCH LÀM VIỆC (19:00 THỨ 7)',
-      '',
-      'Đã đến 19h thứ 7 rồi! Mọi người trong nhóm nhớ gửi lịch làm việc tuần tới để tiện sắp xếp ca nhé. ✅',
-    ].join('\n');
-
-    const sent = await sendMessage(targetChatId, msg);
-    if (!sent) {
-      return res.status(500).json({ ok: false, error: 'sendMessage failed' });
-    }
-    return res.status(200).json({ ok: true, chatId: targetChatId });
-  } catch (err) {
-    console.error('[work-schedule-reminder]', err);
-    return res.status(500).json({ ok: false, error: err.message });
-  }
-});
 
 app.all('/api/morning-digest', async (req, res) => {
   if (!CRON_SECRET) {
