@@ -417,8 +417,56 @@ function formatDaySlots(hourly, dayOffset) {
     .join('\n');
 }
 
+const _WX_CACHE_TTL_MS = 15 * 60 * 1000;
+let _wxDataCache = { data: null, expiresAt: 0 };
+const _wxAiCache = new Map();
+const _GIO_CACHE_TTL_MS = 5 * 60 * 1000;
+const _gioAiCache = new Map();
+const _MSG_DEDUPE_TTL_MS = 5 * 60 * 1000;
+const _seenMsgIds = new Map();
+
+function _pruneMap(map, maxSize) {
+  if (map.size <= maxSize) return;
+  const now = Date.now();
+  for (const [k, v] of map) {
+    if ((typeof v === 'number' ? v : v.expiresAt) <= now) map.delete(k);
+  }
+}
+
+function _isDuplicateMessage(msgId) {
+  if (!msgId) return false;
+  const now = Date.now();
+  _pruneMap(_seenMsgIds, 200);
+  const key = String(msgId);
+  const exp = _seenMsgIds.get(key);
+  if (exp && exp > now) return true;
+  _seenMsgIds.set(key, now + _MSG_DEDUPE_TTL_MS);
+  return false;
+}
+
+async function getCachedWeatherReply(chatId, dayOffset = 0) {
+  const report = await buildWeatherReport(dayOffset, false);
+  if (!report) return null;
+  if (!ai.hasAI()) return report;
+  const now = Date.now();
+  _pruneMap(_wxAiCache, 50);
+  const key = chatId + ':' + dayOffset;
+  const cached = _wxAiCache.get(key);
+  if (cached && now < cached.expiresAt) return cached.text;
+  const wxAi = await ai.formatWeatherWithAI(chatId, report);
+  if (wxAi) _wxAiCache.set(key, { text: wxAi, expiresAt: now + _WX_CACHE_TTL_MS });
+  return wxAi || report;
+}
+
 async function buildWeatherReport(dayOffset = 0, isMorningDigest = false) {
-  const data = await fetchWeatherData();
+  const _wxNow = Date.now();
+  let data;
+  if (_wxDataCache.data && _wxNow < _wxDataCache.expiresAt) {
+    data = _wxDataCache.data;
+  } else {
+    data = await fetchWeatherData();
+    if (data) _wxDataCache = { data, expiresAt: _wxNow + _WX_CACHE_TTL_MS };
+  }
   const c = data.current;
   const d = data.daily;
   const h = data.hourly;
@@ -776,16 +824,12 @@ async function processIncomingMessage(message) {
     const args = rest.join(' ').trim();
 
     switch (cmd) {
-    case '/nhac': {
-      const _nhacArg = String(cleanText || '').replace(/^\/\S+\s*/, '').trim();
-      return sendMessage(chatId, reminders.handleCommand(chatId, displayName, _nhacArg));
-    }
+    case '/nhac':
+      return sendMessage(chatId, reminders.handleCommand(chatId, displayName, args));
     case '/listnhac':
       return sendMessage(chatId, reminders.listReminders(chatId));
-    case '/xoanhac': {
-      const _xoaArg = String(cleanText || '').replace(/^\/\S+\s*/, '').trim();
-      return sendMessage(chatId, reminders.deleteReminder(chatId, _xoaArg));
-    }
+    case '/xoanhac':
+      return sendMessage(chatId, reminders.deleteReminder(chatId, args));
     case '/menu':
     case '/help':
       return sendMessage(
@@ -796,6 +840,10 @@ async function processIncomingMessage(message) {
           '• /gio — Xem giờ & ngày âm lịch',
           '• /ping — Kiểm tra bot online',
           '• /id — Xem ID nhóm / người dùng',
+          '• /nhac — Đặt nhắc việc',
+          '• /listnhac — Xem danh sách nhắc việc',
+          '• /xoanhac — Xoá nhắc việc',
+          '• /reset — Làm mới cuộc trò chuyện AI',
           '',
           '💬 Tag bot kèm bất kỳ câu hỏi nào (không cần dấu /) để trò chuyện với Gemini AI!',
         ].join('\n')
@@ -810,17 +858,30 @@ async function processIncomingMessage(message) {
     case '/gio': {
       const _gt = getClockAndLunarText();
       if (ai.hasAI()) {
-        const _h = getVietnamDateParts().hour;
-        const _c = await ai.commentGio(chatId, '', _gt, '', _h);
-        if (_c) return sendMessage(chatId, _gt + '\n💬 ' + _c);
+        const _now = getVietnamDateParts();
+        const _h = _now.hour;
+        const _gKey = chatId + ':' + _h;
+        _pruneMap(_gioAiCache, 50);
+        const _cached = _gioAiCache.get(_gKey);
+        if (_cached && Date.now() < _cached.expiresAt) {
+          return sendMessage(chatId, _gt + '\n💬 ' + _cached.text);
+        }
+        const _timeStr = (_gt.match(/\b\d{1,2}:\d{2}\b/) || [''])[0];
+        const _solar = _now.weekday + ', ' + _now.dateDisplay;
+        const _lunar = formatLunar(_now.day, _now.month, _now.year);
+        const _c = await ai.commentGio(chatId, _timeStr, _solar, _lunar, _h);
+        if (_c) {
+          _gioAiCache.set(_gKey, { text: _c, expiresAt: Date.now() + _GIO_CACHE_TTL_MS });
+          return sendMessage(chatId, _gt + '\n💬 ' + _c);
+        }
       }
       return sendMessage(chatId, _gt);
     }
     case '/thoitiet': {
-      const report = await buildWeatherReport(0, false);
-      if (!report) return sendMessage(chatId, 'Chưa lấy được dữ liệu thời tiết lúc này, thử lại sau chút nhé!');
-      const _wxAi = ai.hasAI() ? await ai.formatWeatherWithAI(chatId, report) : null;
-      return sendMessage(chatId, _wxAi || report);
+      if (typeof sendTyping === 'function') sendTyping(chatId).catch(() => {});
+      const wxReply = await getCachedWeatherReply(chatId, 0);
+      if (!wxReply) return sendMessage(chatId, 'Chưa lấy được dữ liệu thời tiết lúc này, thử lại sau chút nhé!');
+      return sendMessage(chatId, wxReply);
     }
     case '/reset':
       ai.clearHistory(chatId);
@@ -846,14 +907,14 @@ async function processIncomingMessage(message) {
 
   // Nếu người dùng hỏi tự nhiên về thời tiết -> lấy số liệu thật rồi nhờ Gemini trả lời
   const norm = normalizeText(cleanText);
-  if (/\b(thoi tiet|troi mua|troi nang|nhiet do|du bao)\b/.test(norm)) {
-    const report = await buildWeatherReport(0, false);
-    if (report) {
-      const wxAi = await ai.formatWeatherWithAI(chatId, report);
-      return sendMessage(chatId, wxAi || report);
-    }
+  const _isDrinkTemp = /\b(tra|sua|u tra|pha|nuoc soi|nuoc nong|nuoc am|cong thuc|do uong|ca phe|matcha|siro|tran chau|nhiet do phong|socola|choco|hibiscus|o long)\b/.test(norm);
+  if (/\b(thoi tiet|troi mua|troi nang|du bao)\b/.test(norm) || (/\bnhiet do\b/.test(norm) && !_isDrinkTemp)) {
+    if (typeof sendTyping === 'function') sendTyping(chatId).catch(() => {});
+    const wxReply = await getCachedWeatherReply(chatId, 0);
+    if (wxReply) return sendMessage(chatId, wxReply);
   }
 
+  if (typeof sendTyping === 'function') sendTyping(chatId).catch(() => {});
   const reply = await ai.chatWithAI(chatId, displayName, cleanText);
   return sendMessage(chatId, reply || 'AI đang bận chút, thử lại sau nhé!');
 }
@@ -889,7 +950,9 @@ app.all('/api/morning-digest', async (req, res) => {
 
   try {
     const text = await buildWeatherReport(0, true);
-    const _digestAi = ai.hasAI() ? await ai.formatMorningDigestWithAI(text, getClockAndLunarText(), '') : null;
+    const _solarText = today.weekday + ', ' + today.dateDisplay;
+    const _lunarText = formatLunar(today.day, today.month, today.year);
+    const _digestAi = (text && ai.hasAI()) ? await ai.formatMorningDigestWithAI(text, _solarText, _lunarText) : null;
       const sent = await sendMessage(MORNING_CHAT_ID, _digestAi || text);
     if (sent) {
       lastDigestDate = today.dateKey;
@@ -928,6 +991,8 @@ app.post('/webhook', (req, res) => {
     return;
   }
 
+  const _msgId = body.message?.message_id || body.message?.msg_id || '';
+  if (_isDuplicateMessage(_msgId)) return;
   processIncomingMessage(body.message).catch((err) => {
     console.error('[Xử lý tin nhắn lỗi]:', err);
   });
