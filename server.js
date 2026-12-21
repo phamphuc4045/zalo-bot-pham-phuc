@@ -1,7 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
 const { formatLunar } = require('./lunar');
-const { NOITU_WORDS, WORDS_BY_FIRST, RIDDLES } = require('./words');
 const ai = require('./ai');
 const reminders = require('./reminders');
 
@@ -14,7 +13,6 @@ const BOT_TOKEN = (process.env.BOT_TOKEN || '').trim();
 const SECRET_TOKEN = (process.env.SECRET_TOKEN || '').trim();
 const CRON_SECRET = (process.env.CRON_SECRET || '').trim();
 const MORNING_CHAT_ID = (process.env.MORNING_CHAT_ID || '').trim();
-const WORK_SCHEDULE_CHAT_ID = (process.env.WORK_SCHEDULE_CHAT_ID || '').trim();
 const BOT_DISPLAY_NAME = (process.env.BOT_NAME || 'Bot by Phạm Phúc').trim();
 
 // Ghim tọa độ trung tâm TP. Hải Dương cũ (nay thuộc Hải Phòng)
@@ -29,20 +27,10 @@ const ZALO_API_BASE = BOT_TOKEN
 // Tên hiển thị/account_name lấy tự động qua getMe khi server khởi động
 const knownBotNames = new Set([BOT_DISPLAY_NAME]);
 
-// Bộ nhớ tạm trong RAM cho game đang chơi (không tích điểm, tự dọn sau 30 phút rảnh)
-const GAME_TTL_MS = 30 * 60 * 1000;
-const noituGames = new Map();
-const doansoGames = new Map();
-const dovuiGames = new Map();
 let lastDigestDate = null;
 
 // ====== DỮ LIỆU VUI ======
 const BAU_CUA_ITEMS = ['🍐 Bầu', '🦀 Cua', '🦐 Tôm', '🐟 Cá', '🐓 Gà', '🦌 Nai'];
-const RPS_MAP = {
-  keo: { label: '✌️ Kéo', beats: 'bao' },
-  bua: { label: '✊ Búa', beats: 'keo' },
-  bao: { label: '✋ Bao', beats: 'bua' }
-};
 const LUCKY_COLORS = ['Đen tối giản', 'Trắng tinh khôi', 'Xanh rêu', 'Vàng ấm', 'Xanh dương', 'Xám khói', 'Đỏ gạch'];
 const LUCKY_FOODS = ['Bánh đa cua', 'Phở bò', 'Bún chả', 'Cơm rang dưa bò', 'Bánh mì pate trứng', 'Bún đậu mắm tôm', 'Cơm gà xối mỡ', 'Cháo sườn quẩy nóng'];
 const LUCKY_ADVICES = [
@@ -110,18 +98,6 @@ function stripVietnameseTones(str) {
     .replace(/đ/g, 'd');
 }
 
-function simpleHash(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = ((hash << 5) - hash + str.charCodeAt(i)) | 0;
-  }
-  return Math.abs(hash);
-}
-
-function pickRandom(arr) {
-  return arr[Math.floor(Math.random() * arr.length)];
-}
-
 function formatUptime(totalSeconds) {
   const sec = Math.floor(totalSeconds);
   const d = Math.floor(sec / 86400);
@@ -182,19 +158,6 @@ function getClockAndLunarText() {
     `📅 Dương lịch: ${now.weekday}, ${now.dateDisplay}`,
     `🌙 Âm lịch: ${lunar}`
   ].join('\n');
-}
-
-function cleanupExpiredGames() {
-  const now = Date.now();
-  for (const [k, v] of noituGames) {
-    if (now - v.updatedAt > GAME_TTL_MS) noituGames.delete(k);
-  }
-  for (const [k, v] of doansoGames) {
-    if (now - v.updatedAt > GAME_TTL_MS) doansoGames.delete(k);
-  }
-  for (const [k, v] of dovuiGames) {
-    if (now - v.updatedAt > GAME_TTL_MS) dovuiGames.delete(k);
-  }
 }
 
 // Xóa phần @tên bot khi người dùng tag bot trong nhóm chat
@@ -503,7 +466,7 @@ async function buildWeatherReport(dayOffset = 0, isMorningDigest = false) {
       '',
       advice,
       '',
-      'Chúc cả nhóm một ngày vui vẻ! (Gõ /menu để xem các trò chơi)'
+      'Chúc cả nhóm một ngày vui vẻ! (Gõ /menu để xem các lệnh)'
     ].join('\n');
   }
 
@@ -531,273 +494,8 @@ async function buildWeatherReport(dayOffset = 0, isMorningDigest = false) {
   ].join('\n');
 }
 
-// ====== CÁC GAME GIẢI TRÍ (KHÔNG TÍCH ĐIỂM) ======
-function pickStarterWord() {
-  const richWords = NOITU_WORDS.filter((w) => {
-    const second = w.split(' ')[1];
-    return (WORDS_BY_FIRST.get(second)?.length || 0) >= 2;
-  });
-  return pickRandom(richWords.length ? richWords : NOITU_WORDS);
-}
-
-function handleNoitu(chatId, rawArg, displayName) {
-  const arg = normalizeText(rawArg);
-
-  if (['dung', 'dừng', 'stop', 'end', 'huy', 'hủy'].includes(arg)) {
-    if (noituGames.delete(chatId)) {
-      return '🛑 Đã kết thúc ván Nối từ. Lúc nào rảnh gõ /noitu để chơi lại nhé!';
-    }
-    return 'Hiện chưa có ván Nối từ nào đang chạy. Gõ /noitu để bắt đầu!';
-  }
-
-  if (!arg || ['moi', 'mới', 'start', 'batdau', 'bắt đầu'].includes(arg)) {
-    const starter = pickStarterWord();
-    const last = starter.split(' ')[1];
-    noituGames.set(chatId, {
-      lastWord: starter,
-      used: new Set([starter]),
-      turns: 0,
-      updatedAt: Date.now()
-    });
-    return [
-      '🔤 BẮT ĐẦU NỐI TỪ!',
-      `Bot mở màn bằng từ: "${starter}"`,
-      `👉 Trả lời 1 từ 2 tiếng bắt đầu bằng "${last}".`,
-      '(Trong nhóm: reply tin này hoặc tag bot. Gõ /noitu dung để dừng)'
-    ].join('\n');
-  }
-
-  const parts = arg.split(' ');
-  if (parts.length !== 2 || !parts.every((p) => /^[\p{L}]+$/u.test(p))) {
-    return 'Nối từ chỉ nhận đúng 2 tiếng tiếng Việt thôi nhé (vd: "hoa hồng"). Gõ /noitu dung nếu muốn dừng.';
-  }
-
-  let game = noituGames.get(chatId);
-  if (!game) {
-    // Cho phép mở màn luôn bằng từ người chơi đưa vào (/noitu con gà)
-    game = {
-      lastWord: arg,
-      used: new Set([arg]),
-      turns: 1,
-      updatedAt: Date.now()
-    };
-    noituGames.set(chatId, game);
-  } else {
-    const expectedFirst = game.lastWord.split(' ')[1];
-    if (parts[0] !== expectedFirst) {
-      return `Chưa khớp rồi ${displayName}! Từ trước là "${game.lastWord}" — cần bắt đầu bằng "${expectedFirst}".`;
-    }
-    if (game.used.has(arg)) {
-      return `Từ "${arg}" đã dùng rồi! Nghĩ từ khác bắt đầu bằng "${expectedFirst}" nhé.`;
-    }
-    game.used.add(arg);
-    game.lastWord = arg;
-    game.turns += 1;
-    game.updatedAt = Date.now();
-  }
-
-  const nextStart = parts[1];
-  const candidates = (WORDS_BY_FIRST.get(nextStart) || []).filter((w) => !game.used.has(w));
-  if (candidates.length === 0) {
-    const totalTurns = game.turns;
-    noituGames.delete(chatId);
-    return [
-      `🏳️ Bot chịu thua rồi! Không tìm thấy từ nào bắt đầu bằng "${nextStart}".`,
-      `🎉 Chúc mừng ${displayName} đã hạ gục bot sau ${totalTurns} lượt nối!`,
-      '(Gõ /noitu để mở ván mới)'
-    ].join('\n');
-  }
-
-  const botWord = pickRandom(candidates);
-  const botLast = botWord.split(' ')[1];
-  game.used.add(botWord);
-  game.lastWord = botWord;
-  game.turns += 1;
-  game.updatedAt = Date.now();
-
-  return [
-    `✅ ${displayName}: "${arg}"`,
-    `🤖 Bot nối: "${botWord}"`,
-    `👉 Lượt tiếp theo bắt đầu bằng "${botLast}" (đã nối ${game.turns} lượt).`
-  ].join('\n');
-}
-
-function handleDoanso(chatId, rawArg, displayName) {
-  const arg = normalizeText(rawArg);
-
-  if (['dung', 'dừng', 'stop', 'boqua', 'bỏ qua'].includes(arg)) {
-    const old = doansoGames.get(chatId);
-    doansoGames.delete(chatId);
-    return old
-      ? `🛑 Đã hủy ván đoán số. Đáp án bí mật là: ${old.target}`
-      : 'Hiện chưa có ván đoán số nào đang chạy.';
-  }
-
-  let game = doansoGames.get(chatId);
-  if (!arg || ['moi', 'mới', 'start'].includes(arg)) {
-    const target = Math.floor(Math.random() * 100) + 1;
-    doansoGames.set(chatId, { target, attempts: 0, updatedAt: Date.now() });
-    return [
-      '🔢 ĐOÁN SỐ BÍ MẬT (1 – 100)!',
-      'Bot đã giấu 1 số nguyên từ 1 đến 100.',
-      'Hãy reply tin này hoặc gõ /doanso <số> để đoán thử! (Gõ /doanso dung để bỏ cuộc)'
-    ].join('\n');
-  }
-
-  if (!game) {
-    return 'Chưa có ván đoán số nào! Gõ /doanso để bắt đầu.';
-  }
-
-  const num = Number(arg);
-  if (!Number.isInteger(num) || num < 1 || num > 100) {
-    return 'Đoán 1 số nguyên từ 1 đến 100 thôi nhé!';
-  }
-
-  game.attempts += 1;
-  game.updatedAt = Date.now();
-
-  if (num === game.target) {
-    const tries = game.attempts;
-    doansoGames.delete(chatId);
-    return `🎉 Chuẩn xác! Số bí mật là ${num}. ${displayName} chốt hạ sau ${tries} lượt đoán!`;
-  }
-  if (num < game.target) {
-    return `⬆️ ${num} nhỏ quá rồi! (Lượt ${game.attempts})`;
-  }
-  return `⬇️ ${num} lớn quá rồi! (Lượt ${game.attempts})`;
-}
-
-function handleDovui(chatId, rawArg, displayName) {
-  const arg = normalizeText(rawArg);
-
-  if (['boqua', 'bỏ qua', 'dapan', 'đáp án', 'stop', 'dung', 'dừng'].includes(arg)) {
-    const old = dovuiGames.get(chatId);
-    dovuiGames.delete(chatId);
-    return old
-      ? `📢 Đáp án là: "${old.item.answers[0]}". Gõ /dovui để chơi câu khác nhé!`
-      : 'Hiện chưa có câu đố nào đang mở.';
-  }
-
-  if (['goiy', 'gợi ý', 'hint'].includes(arg)) {
-    const cur = dovuiGames.get(chatId);
-    return cur ? `💡 Gợi ý: ${cur.item.hint}` : 'Chưa có câu đố nào. Gõ /dovui để mở câu hỏi!';
-  }
-
-  if (!arg || ['moi', 'mới', 'next'].includes(arg)) {
-    const item = pickRandom(RIDDLES);
-    dovuiGames.set(chatId, { item, updatedAt: Date.now() });
-    return [
-      item.q,
-      '(Reply tin này để trả lời, gõ /dovui goiy để xem gợi ý hoặc /dovui boqua để xem đáp án)'
-    ].join('\n');
-  }
-
-  const cur = dovuiGames.get(chatId);
-  if (!cur) return 'Gõ /dovui để mở câu đố trước nhé!';
-
-  const userClean = stripVietnameseTones(arg);
-  const matched = cur.item.answers.some((ans) => stripVietnameseTones(ans) === userClean);
-  cur.updatedAt = Date.now();
-
-  if (matched) {
-    dovuiGames.delete(chatId);
-    return `🎉 Chính xác! Chúc mừng ${displayName}! Đáp án: "${cur.item.answers[0]}".\n(Gõ /dovui để thử câu tiếp theo)`;
-  }
-  return `❌ "${rawArg}" chưa đúng rồi! Thử lại hoặc gõ /dovui goiy nhé.`;
-}
-
-function handleOantuti(rawArg, displayName) {
-  const clean = stripVietnameseTones(rawArg);
-  let player = null;
-  if (clean.includes('keo')) player = 'keo';
-  else if (clean.includes('bua')) player = 'bua';
-  else if (clean.includes('bao')) player = 'bao';
-
-  if (!player) {
-    return 'Chọn 1 trong 3: /oantuti keo | /oantuti bua | /oantuti bao';
-  }
-  const choices = ['keo', 'bua', 'bao'];
-  const bot = pickRandom(choices);
-
-  let outcome = '🤝 Hòa nhau rồi!';
-  if (RPS_MAP[player].beats === bot) outcome = `🎉 ${displayName} thắng!`;
-  else if (RPS_MAP[bot].beats === player) outcome = '😎 Bot thắng ván này!';
-
-  return `${displayName}: ${RPS_MAP[player].label}  vs  Bot: ${RPS_MAP[bot].label}\n👉 ${outcome}`;
-}
-
-function handleChiaDoi(rawArg) {
-  const trimmed = rawArg.trim();
-  if (!trimmed) {
-    return 'Ví dụ: /chia An, Bình, Chi, Dũng (hoặc /chia 3 An, Bình, Chi, Dũng, Giang, Huy)';
-  }
-  let teamCount = 2;
-  let listText = trimmed;
-  const match = trimmed.match(/^(\d+)\s+(.+)$/);
-  if (match) {
-    teamCount = Number(match[1]);
-    listText = match[2];
-  }
-  const names = listText.split(/[,|]/).map((s) => s.trim()).filter(Boolean);
-  if (teamCount < 2 || teamCount > 10) {
-    return 'Số đội nằm từ 2 đến 10 nhé!';
-  }
-  if (names.length < teamCount) {
-    return `Cần ít nhất ${teamCount} người để chia thành ${teamCount} đội.`;
-  }
-  // Xáo trộn Fisher-Yates
-  for (let i = names.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [names[i], names[j]] = [names[j], names[i]];
-  }
-  const teams = Array.from({ length: teamCount }, () => []);
-  names.forEach((n, idx) => teams[idx % teamCount].push(n));
-
-  return [
-    `🎲 Kết quả chia ${teamCount} đội:`,
-    ...teams.map((t, i) => `• Đội ${i + 1}: ${t.join(', ')}`)
-  ].join('\n');
-}
-
-function getMenuText(displayName) {
-  const txt = _origGetMenuText(displayName);
-  if (typeof txt !== 'string') return txt;
-  return txt + '\n\n⏰ Nhắc việc:\n• /nhac 19:30 Đi siêu thị\n• /nhac 15p Tắt bếp\n• /nhac ds | /nhac xoa 1';
-}
-
-function _origGetMenuText(displayName) {
-  return [
-    `Xin chào ${displayName}! Danh sách lệnh của ${BOT_DISPLAY_NAME}:`,
-    '',
-    '🕒 Thời gian & Thời tiết',
-    '• /gio — Xem giờ VN + Dương lịch & Âm lịch',
-    '• /thoitiet — Thời tiết hiện tại (TP. Hải Dương cũ / Hải Phòng)',
-    '• /thoitiet mai — Dự báo ngày mai',
-    '  (Tự động gửi bản tin sáng lúc 06:00 mỗi ngày vào nhóm)',
-    '',
-    '🎮 Trò chơi giải trí',
-    '• /noitu — Chơi Nối từ (hoặc /noitu dung để kết thúc)',
-    '• /doanso — Đoán số bí mật từ 1 đến 100',
-    '• /dovui — Đố vui mẹo & đuổi hình bắt chữ emoji',
-    '• /oantuti keo|bua|bao — Kéo búa bao với bot',
-    '• /baucua — Lắc 3 hột Bầu Cua Tôm Cá',
-    '• /xucxac [số] — Tung xúc xắc (mặc định 6 mặt)',
-    '• /dongxu — Tung đồng xu Sấp / Ngửa',
-    '• /chon A, B, C — Bốc thăm ngẫu nhiên',
-    '• /chia [số đội] A, B, C — Chia đội ngẫu nhiên',
-    '• /boi — Rút quẻ vui cố định theo ngày',
-    '',
-    '⚙️ Hệ thống',
-    '• /ping — Kiểm tra bot sống & uptime',
-    '• /id — Xem chat_id (dùng để cài nhóm nhận tin sáng)',
-    '',
-    'Mẹo trong nhóm: tag @tên bot hoặc reply tin của bot để chơi nhé!'
-  ].join('\n');
-}
-
 // ====== XỬ LÝ TIN NHẮN ĐẾN ======
 async function processIncomingMessage(message) {
-  cleanupExpiredGames();
 
   const chatId = message?.chat?.id;
   const chatType = message?.chat?.chat_type || 'PRIVATE';
