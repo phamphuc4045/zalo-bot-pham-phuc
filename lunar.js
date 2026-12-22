@@ -134,12 +134,25 @@ function convertSolar2Lunar(dd, mm, yy, timeZone = 7) {
   };
 }
 
+const _lunarCache = new Map();
+const _LUNAR_CACHE_MAX = 64;
+
 function formatLunar(dd, mm, yy) {
+  const key = `${dd}-${mm}-${yy}`;
+  const cached = _lunarCache.get(key);
+  if (cached) return cached;
+
   const l = convertSolar2Lunar(dd, mm, yy, 7);
   const leapText = l.leap ? ' (nhuận)' : '';
   const dStr = String(l.day).padStart(2, '0');
   const mStr = String(l.month).padStart(2, '0');
-  return `${dStr}/${mStr}${leapText} năm ${l.yearCanChi} (ngày ${l.dayCanChi})`;
+  const formatted = `${dStr}/${mStr}${leapText} năm ${l.yearCanChi} (ngày ${l.dayCanChi})`;
+
+  if (_lunarCache.size >= _LUNAR_CACHE_MAX) {
+    _lunarCache.delete(_lunarCache.keys().next().value);
+  }
+  _lunarCache.set(key, formatted);
+  return formatted;
 }
 
 module.exports = { convertSolar2Lunar, formatLunar };

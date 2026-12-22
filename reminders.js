@@ -93,6 +93,7 @@ async function loadFromRedis() {
       pendingAdded = [];
       remoteReady = true;
       console.log('[Reminders] Đã tải ' + items.length + ' nhắc việc từ Upstash Redis.');
+      scheduleNextTick();
       if (localToKeep.length > 0 || needsSync) {
         needsSync = true;
         flushToRedis();
@@ -135,25 +136,53 @@ function flushToRedis() {
   });
 }
 
-function load() {
-  if (USE_REDIS) {
-    loadFromRedis();
-    return;
-  }
-  loadLocal();
+let localWriteInFlight = null;
+let localWriteQueued = false;
+let schedulerTimer = null;
+let schedulerSendFn = null;
+
+function flushLocal() {
+  if (USE_REDIS || localWriteInFlight) return;
+  localWriteInFlight = (async () => {
+    while (localWriteQueued) {
+      localWriteQueued = false;
+      const snapshot = JSON.stringify(items);
+      const tmpFile = DATA_FILE + '.tmp';
+      try {
+        await fs.promises.writeFile(tmpFile, snapshot, 'utf8');
+        await fs.promises.rename(tmpFile, DATA_FILE);
+      } catch (err) {
+        console.error('[Reminders] Lỗi lưu reminders.json:', err.message);
+      }
+    }
+  })().finally(() => {
+    localWriteInFlight = null;
+  });
 }
 
 function save() {
   if (USE_REDIS) {
     needsSync = true;
-    if (remoteReady) flushToRedis();
+    if (remoteReady) {
+      flushToRedis();
+    } else if (!loadInFlight) {
+      loadFromRedis();
+    }
     return;
   }
-  try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(items, null, 2), 'utf8');
-  } catch (err) {
-    console.error('[Reminders] Lỗi lưu reminders.json:', err.message);
+  localWriteQueued = true;
+  flushLocal();
+}
+
+async function flushNow() {
+  if (USE_REDIS) {
+    if (loadInFlight) await loadInFlight;
+    if (remoteReady && needsSync) flushToRedis();
+    if (flushInFlight) await flushInFlight;
+    return;
   }
+  if (localWriteQueued) flushLocal();
+  if (localWriteInFlight) await localWriteInFlight;
 }
 
 function pad2(n) {
@@ -267,6 +296,7 @@ function parseReminderInput(input, nowMs = Date.now()) {
   let d = vnNow.getUTCDate();
   let explicitDate = false;
   let yearExplicit = false;
+  let dateWasRelativeToday = false;
   let prePeriod = '';
 
   let rest = s;
@@ -278,6 +308,7 @@ function parseReminderInput(input, nowMs = Date.now()) {
     const t = new Date(Date.UTC(y, mo - 1, d + offset));
     y = t.getUTCFullYear(); mo = t.getUTCMonth() + 1; d = t.getUTCDate();
     explicitDate = true;
+    dateWasRelativeToday = offset === 0;
     rest = rest.slice(dm[0].length);
   } else {
     dm = rest.match(/^(?:(?:vào\s+)?ngày\s+)?(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](\d{2,4}))?\s*(?:vào\s+lúc|lúc|vào)?\s*/i);
@@ -299,6 +330,7 @@ function parseReminderInput(input, nowMs = Date.now()) {
         const t = new Date(Date.UTC(y, mo - 1, d + offset));
         y = t.getUTCFullYear(); mo = t.getUTCMonth() + 1; d = t.getUTCDate();
         explicitDate = true;
+        dateWasRelativeToday = offset === 0;
         rest = rest.slice(dm[0].length);
       } else {
         rest = rest.replace(/^(?:vào\s+lúc|lúc|vào)\s+/i, '');
@@ -306,10 +338,10 @@ function parseReminderInput(input, nowMs = Date.now()) {
     }
   }
 
-  // 3) Giờ: 19:30, 19h30, 7h tối, 8 giờ sáng...
-  let tm = rest.match(/^(\d{1,2})\s*[:hHgG]\s*(\d{2})(?!\d)(?:\s*(sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)(?=\s|$|[,.:;\-]))?(?:\s+(nay|này|mai))?(?=\s|$|[,.:;\-])/i);
+  // 3) Giờ: 19:30, 19h30, 9 giờ 30 sáng, 7h tối, 8 giờ sáng...
+  let tm = rest.match(/^(\d{1,2})\s*(?::|h|g|giờ|gio)\s*(\d{2})(?!\d)(?:\s*(?:phút|phut|p)(?=\s|$|[,.:;\-]))?(?:\s*(sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)(?=\s|$|[,.:;\-]))?(?:\s+(hôm\s+nay|hom\s+nay|nay|này|mai|mốt|mot))?(?=\s|$|[,.:;\-])/i);
   if (!tm) {
-    tm = rest.match(/^(\d{1,2})\s*(?:h|g|giờ|gio)(?=\s|$|[,.:;\-])(?:\s*(sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)(?=\s|$|[,.:;\-]))?(?:\s+(nay|này|mai))?(?=\s|$|[,.:;\-])/i);
+    tm = rest.match(/^(\d{1,2})\s*(?:h|g|giờ|gio)(?=\s|$|[,.:;\-])(?:\s*(sáng|sang|trưa|trua|chiều|chieu|tối|toi|đêm|dem)(?=\s|$|[,.:;\-]))?(?:\s+(hôm\s+nay|hom\s+nay|nay|này|mai|mốt|mot))?(?=\s|$|[,.:;\-])/i);
     if (tm) tm = [tm[0], tm[1], '0', tm[2], tm[3]];
   }
   if (!tm) return null;
@@ -317,23 +349,33 @@ function parseReminderInput(input, nowMs = Date.now()) {
   const hhRaw = Number(tm[1]);
   const mm = Number(tm[2]);
   const period = tm[3] || prePeriod;
-  const tailDay = (tm[4] || '').toLowerCase();
+  const periodLower = String(period || '').toLowerCase();
+  const tailDay = String(tm[4] || '').toLowerCase().replace(/\s+/g, ' ');
 
   if (hhRaw > 23 || mm > 59) return null;
   const hh = applyPeriod(hhRaw, period);
   if (hh > 23) return null;
 
-  if (!explicitDate && tailDay === 'mai') {
-    const t = new Date(Date.UTC(y, mo - 1, d + 1));
-    y = t.getUTCFullYear(); mo = t.getUTCMonth() + 1; d = t.getUTCDate();
+  if (!explicitDate && tailDay) {
+    const offset = tailDay === 'mai' ? 1 : (tailDay === 'mốt' || tailDay === 'mot' ? 2 : 0);
+    if (offset > 0) {
+      const t = new Date(Date.UTC(y, mo - 1, d + offset));
+      y = t.getUTCFullYear(); mo = t.getUTCMonth() + 1; d = t.getUTCDate();
+    } else {
+      dateWasRelativeToday = true;
+    }
     explicitDate = true;
   }
 
+  // Trường hợp "tối nay 12h đêm" / "12h đêm nay" -> 00:00 rạng sáng ngày hôm sau
+  const isMidnightTonight = hh === 0 && (periodLower === 'đêm' || periodLower === 'dem') && (!explicitDate || dateWasRelativeToday);
   let dueAt = Date.UTC(y, mo - 1, d, hh, mm, 0, 0) - VN_OFFSET_MS;
-  if (dueAt <= nowMs) {
+  if (isMidnightTonight && dueAt <= nowMs) {
+    dueAt += 24 * 3600 * 1000;
+  } else if (dueAt <= nowMs) {
     if (!explicitDate) {
       dueAt += 24 * 3600 * 1000;
-    } else if (!yearExplicit) {
+    } else if (!yearExplicit && !dateWasRelativeToday) {
       const nextY = Date.UTC(y + 1, mo - 1, d, hh, mm, 0, 0) - VN_OFFSET_MS;
       if (nextY > nowMs && nextY - nowMs <= MAX_AHEAD_MS) dueAt = nextY;
     }
@@ -359,9 +401,50 @@ function getHelpText() {
   ].join('\n');
 }
 
+function countChatReminders(chatId) {
+  const key = String(chatId);
+  let count = 0;
+  for (const r of items) {
+    if (String(r.chatId) === key) count += 1;
+  }
+  return count;
+}
+
 function getChatReminders(chatId) {
   const key = String(chatId);
   return items.filter((r) => String(r.chatId) === key).sort((a, b) => a.dueAt - b.dueAt);
+}
+
+function scheduleNextTick() {
+  if (!schedulerStarted || !schedulerSendFn) return;
+  if (schedulerTimer) {
+    clearTimeout(schedulerTimer);
+    schedulerTimer = null;
+  }
+  const now = Date.now();
+  let delayMs = 30000;
+  if ((USE_REDIS && !remoteReady) || (USE_REDIS && needsSync)) {
+    delayMs = 10000;
+  }
+  if (items.length > 0) {
+    let earliest = Infinity;
+    for (const r of items) {
+      if (r.dueAt < earliest) earliest = r.dueAt;
+    }
+    if (Number.isFinite(earliest)) {
+      delayMs = Math.min(delayMs, Math.max(200, earliest - now));
+    }
+  }
+  schedulerTimer = setTimeout(async () => {
+    schedulerTimer = null;
+    try {
+      await checkDue(schedulerSendFn);
+    } catch (e) {
+      console.error('[Reminders]', e.message);
+    } finally {
+      scheduleNextTick();
+    }
+  }, delayMs);
 }
 
 function addReminder(chatId, creator, rawInput) {
@@ -373,7 +456,7 @@ function addReminder(chatId, creator, rawInput) {
   if (parsed.dueAt <= now) return { ok: false, message: 'Thời gian nhắc đã qua mất rồi, chọn giờ khác ở tương lai nhé!' };
   if (parsed.dueAt - now > MAX_AHEAD_MS) return { ok: false, message: 'Chỉ hỗ trợ đặt nhắc tối đa trong 1 năm tới thôi nhé.' };
   if (items.length >= MAX_TOTAL) return { ok: false, message: 'Danh sách nhắc trên bot đã đầy, xoá bớt rồi thử lại nhé.' };
-  if (getChatReminders(chatId).length >= MAX_PER_CHAT) return { ok: false, message: `Nhóm/chat này đã đạt tối đa ${MAX_PER_CHAT} nhắc việc đang chờ.` };
+  if (countChatReminders(chatId) >= MAX_PER_CHAT) return { ok: false, message: `Nhóm/chat này đã đạt tối đa ${MAX_PER_CHAT} nhắc việc đang chờ.` };
 
   const rec = {
     id: nextId++,
@@ -387,6 +470,7 @@ function addReminder(chatId, creator, rawInput) {
   items.push(rec);
   if (USE_REDIS && !remoteReady) pendingAdded.push(rec);
   save();
+  scheduleNextTick();
 
   const idx = getChatReminders(chatId).findIndex((r) => r.id === rec.id) + 1;
   return {
@@ -425,6 +509,7 @@ function deleteReminder(chatId, arg) {
     items = items.filter((r) => String(r.chatId) !== key);
     if (USE_REDIS && !remoteReady) pendingAdded = pendingAdded.filter((r) => String(r.chatId) !== key);
     save();
+    scheduleNextTick();
     return `🗑️ Đã xoá tất cả ${removed} nhắc việc.`;
   }
 
@@ -436,6 +521,7 @@ function deleteReminder(chatId, arg) {
   items = items.filter((r) => r.id !== target.id);
   if (USE_REDIS && !remoteReady) pendingAdded = pendingAdded.filter((r) => r.id !== target.id);
   save();
+  scheduleNextTick();
   return `🗑️ Đã huỷ nhắc: [${formatShortVN(target.dueAt)}] ${target.text}`;
 }
 
@@ -522,15 +608,24 @@ async function checkDue(sendMessageFn) {
 function startScheduler(sendMessageFn) {
   if (schedulerStarted) return;
   schedulerStarted = true;
-  load();
+  schedulerSendFn = sendMessageFn;
   if (USE_REDIS) {
     console.log('[Reminders] Đã khởi động chế độ Upstash Redis (đang tải dữ liệu...).');
+    loadFromRedis().finally(() => scheduleNextTick());
   } else {
+    loadLocal();
     console.log('[Reminders] Đã khởi động chế độ file cục bộ (' + items.length + ' nhắc đang chờ).');
+    scheduleNextTick();
   }
-  setInterval(() => {
-    checkDue(sendMessageFn).catch((e) => console.error('[Reminders]', e.message));
-  }, 15000);
+}
+
+function getStats() {
+  return {
+    count: items.length,
+    storage: USE_REDIS ? 'redis' : 'local',
+    remoteReady,
+    needsSync,
+  };
 }
 
 module.exports = {
@@ -539,5 +634,7 @@ module.exports = {
   listReminders,
   deleteReminder,
   startScheduler,
+  flushNow,
+  getStats,
   parseReminderInput,
 };
