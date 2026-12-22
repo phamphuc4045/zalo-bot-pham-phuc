@@ -16,6 +16,16 @@ const REDIS_URL = cleanEnv(process.env.UPSTASH_REDIS_REST_URL).replace(/\/+$/, '
 const REDIS_TOKEN = cleanEnv(process.env.UPSTASH_REDIS_REST_TOKEN);
 const REDIS_KEY = cleanEnv(process.env.REMINDERS_REDIS_KEY) || 'zalo_bot:reminders_v1';
 const USE_REDIS = Boolean(REDIS_URL && REDIS_TOKEN);
+const NTFY_BASE_URL = (cleanEnv(process.env.NTFY_BASE_URL) || 'https://ntfy.sh').replace(/\/+$/, '');
+const NTFY_TOPIC = cleanEnv(process.env.NTFY_TOPIC);
+const NTFY_TOKEN = cleanEnv(process.env.NTFY_TOKEN);
+const ALARM_CHAT_IDS = cleanEnv(process.env.NTFY_ALLOWED_CHAT_IDS)
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const USE_NTFY = Boolean(NTFY_TOPIC);
+const ALARM_WINDOW_MS = 23.5 * 60 * 60 * 1000;
+const alarmInFlight = new Set();
 
 let items = [];
 let nextId = 1;
@@ -183,6 +193,126 @@ async function flushNow() {
   }
   if (localWriteQueued) flushLocal();
   if (localWriteInFlight) await localWriteInFlight;
+}
+
+function sanitizeAlarmLabel(text) {
+  return String(text || 'Nhắc việc')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\|/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120) || 'Nhắc việc';
+}
+
+function getVNParts(ts) {
+  const d = new Date(ts + VN_OFFSET_MS);
+  return {
+    y: d.getUTCFullYear(),
+    mo: d.getUTCMonth() + 1,
+    d: d.getUTCDate(),
+    hh: d.getUTCHours(),
+    mm: d.getUTCMinutes(),
+  };
+}
+
+function isAlarmChatAllowed(chatId) {
+  if (!USE_NTFY) return false;
+  if (!ALARM_CHAT_IDS.length) return true;
+  return ALARM_CHAT_IDS.includes(String(chatId));
+}
+
+function canSetNativeAlarmNow(dueAt, nowMs = Date.now()) {
+  const diff = dueAt - nowMs;
+  if (diff < 60 * 1000 || diff > ALARM_WINDOW_MS) return false;
+  const dueP = getVNParts(dueAt);
+  const nowP = getVNParts(nowMs);
+  if (dueP.y === nowP.y && dueP.mo === nowP.mo && dueP.d === nowP.d && dueP.hh === nowP.hh && dueP.mm === nowP.mm) {
+    return false;
+  }
+  return true;
+}
+
+function alarmKey(rec) {
+  return rec.chatId + ':' + rec.createdAt + ':' + rec.dueAt;
+}
+
+function findLiveRecord(rec) {
+  return items.find(
+    (x) =>
+      x === rec ||
+      (x.chatId === rec.chatId && x.createdAt === rec.createdAt && x.dueAt === rec.dueAt && x.text === rec.text)
+  );
+}
+
+async function sendNtfy({ title, message, priority = 3, tags = ['alarm_clock'] }) {
+  if (!USE_NTFY) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (NTFY_TOKEN) headers.Authorization = 'Bearer ' + NTFY_TOKEN;
+    const res = await fetch(NTFY_BASE_URL + '/', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        topic: NTFY_TOPIC,
+        title,
+        message,
+        priority,
+        tags,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return true;
+  } catch (err) {
+    console.error('[Reminders][ntfy] Lỗi gửi:', err.message);
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function pushClockAlarm(rec) {
+  if (!isAlarmChatAllowed(rec.chatId) || rec.alarmSent) return false;
+  const key = alarmKey(rec);
+  if (alarmInFlight.has(key)) return false;
+  alarmInFlight.add(key);
+  try {
+    const liveBefore = findLiveRecord(rec);
+    if (!liveBefore || liveBefore.alarmSent) return false;
+    liveBefore.alarmAttempts = (liveBefore.alarmAttempts || 0) + 1;
+
+    const p = getVNParts(rec.dueAt);
+    const label = sanitizeAlarmLabel(rec.text);
+    const ok = await sendNtfy({
+      title: 'Đặt báo thức ' + pad2(p.hh) + ':' + pad2(p.mm),
+      message: 'BT|' + pad2(p.hh) + '|' + pad2(p.mm) + '|' + label,
+      priority: 3,
+      tags: ['alarm_clock'],
+    });
+    const liveAfter = findLiveRecord(rec);
+    if (liveAfter) {
+      if (ok) {
+        liveAfter.alarmSent = true;
+        console.log('[Reminders][ntfy] Đã gửi lệnh đặt báo thức ' + pad2(p.hh) + ':' + pad2(p.mm) + ' | ' + label);
+      }
+      save();
+    }
+    return ok;
+  } finally {
+    alarmInFlight.delete(key);
+  }
+}
+
+async function pushUrgentRing(rec) {
+  if (!isAlarmChatAllowed(rec.chatId)) return false;
+  return sendNtfy({
+    title: 'NHẮC VIỆC NGAY',
+    message: 'RING|' + sanitizeAlarmLabel(rec.text),
+    priority: 5,
+    tags: ['rotating_light'],
+  });
 }
 
 function pad2(n) {
@@ -466,12 +596,27 @@ function addReminder(chatId, creator, rawInput) {
     dueAt: parsed.dueAt,
     createdAt: now,
     attempts: 0,
+    alarmSent: false,
+    alarmAttempts: 0,
   };
   items.push(rec);
   if (USE_REDIS && !remoteReady) pendingAdded.push(rec);
   save();
   scheduleNextTick();
 
+  const canAlarmNow = isAlarmChatAllowed(chatId) && canSetNativeAlarmNow(rec.dueAt, now);
+  if (canAlarmNow) pushClockAlarm(rec).catch(() => {});
+  let alarmNote = '';
+  if (isAlarmChatAllowed(chatId)) {
+    if (canAlarmNow) {
+      const p = getVNParts(rec.dueAt);
+      alarmNote = '📱 Đang tạo báo thức gốc ' + pad2(p.hh) + ':' + pad2(p.mm) + ' (nhãn: ' + sanitizeAlarmLabel(rec.text) + ').';
+    } else if (rec.dueAt - now > ALARM_WINDOW_MS) {
+      alarmNote = '📱 Lịch xa hơn 23.5h — bot sẽ tự tạo báo thức gốc khi gần tới ngày.';
+    } else {
+      alarmNote = '📱 Lịch dưới 1 phút — ĐT sẽ nhận cảnh báo khẩn khi tới hạn.';
+    }
+  }
   const idx = getChatReminders(chatId).findIndex((r) => r.id === rec.id) + 1;
   return {
     ok: true,
@@ -479,6 +624,7 @@ function addReminder(chatId, creator, rawInput) {
       `⏰ Đã đặt nhắc việc #${idx}`,
       `🕒 Lúc: ${formatTimeVN(rec.dueAt)} (còn ${formatDuration(rec.dueAt - now)})`,
       `📌 Nội dung: ${rec.text}`,
+      ...(alarmNote ? [alarmNote] : []),
       'Gõ /nhac ds để xem hoặc /nhac xoa ' + idx + ' để huỷ.',
     ].join('\n'),
   };
@@ -506,11 +652,12 @@ function deleteReminder(chatId, arg) {
 
   if (a === 'all' || a === 'het' || a === 'hết' || a === 'clear') {
     const removed = list.length;
+    const hadAlarm = list.some((r) => r.alarmSent);
     items = items.filter((r) => String(r.chatId) !== key);
     if (USE_REDIS && !remoteReady) pendingAdded = pendingAdded.filter((r) => String(r.chatId) !== key);
     save();
     scheduleNextTick();
-    return `🗑️ Đã xoá tất cả ${removed} nhắc việc.`;
+    return `🗑️ Đã xoá tất cả ${removed} nhắc việc.` + (hadAlarm ? '\nℹ️ Báo thức gốc trên ĐT không tự xoá — nhớ vào app Đồng hồ tắt nhé.' : '');
   }
 
   const num = Number(a.replace('#', ''));
@@ -522,7 +669,7 @@ function deleteReminder(chatId, arg) {
   if (USE_REDIS && !remoteReady) pendingAdded = pendingAdded.filter((r) => r.id !== target.id);
   save();
   scheduleNextTick();
-  return `🗑️ Đã huỷ nhắc: [${formatShortVN(target.dueAt)}] ${target.text}`;
+  return `🗑️ Đã huỷ nhắc: [${formatShortVN(target.dueAt)}] ${target.text}` + (target.alarmSent ? '\nℹ️ Báo thức gốc trên ĐT không tự xoá — nhớ vào app Đồng hồ tắt nhé.' : '');
 }
 
 function handleCommand(chatId, creator, rawArg) {
@@ -562,6 +709,12 @@ async function checkDue(sendMessageFn) {
       flushToRedis();
     }
     const now = Date.now();
+    if (USE_NTFY) {
+      const upcoming = items.filter(
+        (r) => r.dueAt > now && isAlarmChatAllowed(r.chatId) && !r.alarmSent && (r.alarmAttempts || 0) < 3 && canSetNativeAlarmNow(r.dueAt, now)
+      );
+      for (const r of upcoming) await pushClockAlarm(r);
+    }
     const due = items.filter((r) => r.dueAt <= now).sort((a, b) => a.dueAt - b.dueAt);
     if (!due.length) return;
 
@@ -574,6 +727,11 @@ async function checkDue(sendMessageFn) {
         continue;
       }
       const lateNote = lateMs >= 2 * 60 * 1000 ? ` (trễ ${Math.round(lateMs / 60000)} phút)` : '';
+      if (!r.alarmSent && !r.ringSent && isAlarmChatAllowed(r.chatId)) {
+        r.ringSent = true;
+        changed = true;
+        pushUrgentRing(r).catch(() => {});
+      }
       const msg = [
         `⏰ NHẮC VIỆC${lateNote}`,
         `👤 ${r.creator}`,
@@ -606,6 +764,7 @@ async function checkDue(sendMessageFn) {
 }
 
 function startScheduler(sendMessageFn) {
+  if (USE_NTFY) console.log('[Reminders][ntfy] Đã bật báo thức ĐT (chat: ' + (ALARM_CHAT_IDS.length ? ALARM_CHAT_IDS.join(',') : 'tất cả') + ').');
   if (schedulerStarted) return;
   schedulerStarted = true;
   schedulerSendFn = sendMessageFn;
